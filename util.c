@@ -76,6 +76,10 @@ const char* mc2str(int mc)
     case MC_1_21_1: return "1.21.1"; break;
     case MC_1_21_3: return "1.21.3"; break;
     case MC_1_21_4: return "1.21.4"; break;
+    case MC_1_21_8: return "1.21.8"; break;
+    case MC_26_1:   return "26.1.2"; break;
+    case MC_26_2:   return "26.2"; break;
+    case MC_26_3:   return "26.3"; break;
     case MC_26_4:   return "26.4"; break;
     default:        return "?";
     }
@@ -85,6 +89,18 @@ int str2mc(const char *s)
 {
     if (!strcmp(s, "26"))       return MC_26;
     if (!strcmp(s, "26.4"))     return MC_26_4;
+    if (!strcmp(s, "26.3"))     return MC_26_3;
+    if (!strcmp(s, "26.2"))     return MC_26_2;
+    if (!strcmp(s, "26.1.2"))   return MC_26_1;
+    if (!strcmp(s, "26.1.1"))   return MC_26_1;
+    if (!strcmp(s, "26.1"))     return MC_26_1;
+    if (!strcmp(s, "1.21.11"))  return MC_26_1;
+    if (!strcmp(s, "1.21.10"))  return MC_26_1;
+    if (!strcmp(s, "1.21.9"))   return MC_26_1;
+    if (!strcmp(s, "1.21.8"))   return MC_1_21_8;
+    if (!strcmp(s, "1.21.7"))   return MC_1_21_8;
+    if (!strcmp(s, "1.21.6"))   return MC_1_21_8;
+    if (!strcmp(s, "1.21.5"))   return MC_1_21_8;
     if (!strcmp(s, "1.21"))     return MC_1_21;
     if (!strcmp(s, "1.21.4"))   return MC_1_21_4;
     if (!strcmp(s, "1.21 WD"))  return MC_1_21_4; // backwards compatibility

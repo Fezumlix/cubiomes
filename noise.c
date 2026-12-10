@@ -571,3 +571,79 @@ double sampleDoublePerlin(const DoublePerlinNoise *noise,
     return v * noise->amplitude;
 }
 
+
+static inline float gradF(uint8_t h, float x, float y, float z)
+{
+    static const int8_t g[16][3] = {
+        {1,1,0},{-1,1,0},{1,-1,0},{-1,-1,0},{1,0,1},{-1,0,1},{1,0,-1},{-1,0,-1},
+        {0,1,1},{0,-1,1},{0,1,-1},{0,-1,-1},{1,1,0},{0,-1,1},{-1,1,0},{0,-1,-1},
+    };
+    const int8_t *v = g[h & 15];
+    return (float)v[0] * x + (float)v[1] * y + (float)v[2] * z;
+}
+
+static inline float fadeF(float t)
+{
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
+static inline float lerpF(float t, float a, float b)
+{
+    return a + t * (b - a);
+}
+
+/* Single-precision Perlin noise sample, as used by MC 26.3+.
+ * The lattice position is resolved in double precision, everything after
+ * that (gradients, fade, interpolation) is evaluated in float.
+ */
+static float samplePerlinF(const PerlinNoise *noise, double d1, double d2, double d3)
+{
+    d1 += noise->a;
+    d2 += noise->b;
+    d3 += noise->c;
+    double i1 = floor(d1), i2 = floor(d2), i3 = floor(d3);
+    float x = (float)(d1 - i1);
+    float y = (float)(d2 - i2);
+    float z = (float)(d3 - i3);
+    uint8_t h1 = (int) i1, h2 = (int) i2, h3 = (int) i3;
+    const uint8_t *idx = noise->d;
+
+    uint8_t a  = idx[h1],   b  = idx[(uint8_t)(h1+1)];
+    uint8_t aa = idx[(uint8_t)(a+h2)], ab = idx[(uint8_t)(a+h2+1)];
+    uint8_t ba = idx[(uint8_t)(b+h2)], bb = idx[(uint8_t)(b+h2+1)];
+
+    float d000 = gradF(idx[(uint8_t)(aa+h3)],   x,      y,      z);
+    float d100 = gradF(idx[(uint8_t)(ba+h3)],   x-1.0f, y,      z);
+    float d010 = gradF(idx[(uint8_t)(ab+h3)],   x,      y-1.0f, z);
+    float d110 = gradF(idx[(uint8_t)(bb+h3)],   x-1.0f, y-1.0f, z);
+    float d001 = gradF(idx[(uint8_t)(aa+h3+1)], x,      y,      z-1.0f);
+    float d101 = gradF(idx[(uint8_t)(ba+h3+1)], x-1.0f, y,      z-1.0f);
+    float d011 = gradF(idx[(uint8_t)(ab+h3+1)], x,      y-1.0f, z-1.0f);
+    float d111 = gradF(idx[(uint8_t)(bb+h3+1)], x-1.0f, y-1.0f, z-1.0f);
+
+    float sx = fadeF(x), sy = fadeF(y), sz = fadeF(z);
+    return lerpF(sz,
+        lerpF(sy, lerpF(sx, d000, d100), lerpF(sx, d010, d110)),
+        lerpF(sy, lerpF(sx, d001, d101), lerpF(sx, d011, d111)));
+}
+
+float sampleDoublePerlinF(const DoublePerlinNoise *noise,
+        double x, double y, double z)
+{
+    const double f = 337.0 / 331.0;
+    float v = 0;
+    int i;
+    // the two noises are interleaved per octave and accumulated in float
+    for (i = 0; i < noise->octA.octcnt; i++)
+    {
+        const PerlinNoise *pa = noise->octA.octaves + i;
+        const PerlinNoise *pb = noise->octB.octaves + i;
+        float amp = (float)(noise->amplitude * pa->amplitude);
+        double la = pa->lacunarity;
+        double lb = pb->lacunarity * f;
+        v += amp * samplePerlinF(pa, x * la, y * la, z * la);
+        v += amp * samplePerlinF(pb, x * lb, y * lb, z * lb);
+    }
+    return v;
+}
+

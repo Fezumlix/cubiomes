@@ -37,7 +37,7 @@ static const int32_t btree264_param[][2] =
 
 static const uint64_t btree264_nodes[] =
 {
-    // Binary encoded biome parameter search tree for 26.4 Deep Freeze.
+    // Binary encoded biome parameter search tree for 26.4.
     //
     //   +-------------- If the top byte equals 0xFF, the node is a leaf and the
     //   |               second byte is the biome id, otherwise the two bytes

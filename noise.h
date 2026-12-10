@@ -77,6 +77,10 @@ int xDoublePerlinInit(DoublePerlinNoise *noise, Xoroshiro *xr,
 double sampleDoublePerlin(const DoublePerlinNoise *noise,
         double x, double y, double z);
 
+/// Single-precision variant used by the climate noise of MC 26.3+.
+float sampleDoublePerlinF(const DoublePerlinNoise *noise,
+        double x, double y, double z);
+
 
 #ifdef __cplusplus
 }
