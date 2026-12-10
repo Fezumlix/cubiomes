@@ -75,15 +75,19 @@ const char* mc2str(int mc)
     case MC_1_20:   return "1.20"; break;
     case MC_1_21_1: return "1.21.1"; break;
     case MC_1_21_3: return "1.21.3"; break;
-    case MC_1_21_WD: return "1.21 WD"; break;
+    case MC_1_21_4: return "1.21.4"; break;
+    case MC_26_4:   return "26.4"; break;
     default:        return "?";
     }
 }
 
 int str2mc(const char *s)
 {
+    if (!strcmp(s, "26"))       return MC_26;
+    if (!strcmp(s, "26.4"))     return MC_26_4;
     if (!strcmp(s, "1.21"))     return MC_1_21;
-    if (!strcmp(s, "1.21 WD"))  return MC_1_21_WD;
+    if (!strcmp(s, "1.21.4"))   return MC_1_21_4;
+    if (!strcmp(s, "1.21 WD"))  return MC_1_21_4; // backwards compatibility
     if (!strcmp(s, "1.21.3"))   return MC_1_21_3;
     if (!strcmp(s, "1.21.2"))   return MC_1_21_3; // backwards compatibility
     if (!strcmp(s, "1.21.1"))   return MC_1_21_1;
@@ -271,6 +275,10 @@ const char *biome2str(int mc, int id)
     case cherry_grove: return "cherry_grove";
     // 1.21.4 (Winter Drop)
     case pale_garden: return "pale_garden";
+    // 26.4
+    case dappled_forest: return "dappled_forest";
+    case ice_caves: return "ice_caves";
+    case sulfur_caves: return "sulfur_caves";
     }
     return NULL;
 }
@@ -298,6 +306,7 @@ const char* struct2str(int stype)
     case Ancient_City:      return "ancient_city";
     case Trail_Ruins:       return "trail_ruins";
     case Trial_Chambers:    return "trial_chambers";
+    case Abandoned_Camp:    return "abandoned_camp";
     case Fortress:          return "fortress";
     case Bastion:           return "bastion_remnant";
     case End_City:          return "end_city";
@@ -417,6 +426,9 @@ void initBiomeColors(unsigned char colors[256][3])
     setColor(colors, mangrove_swamp,                   0x2ccc8e); // -
     setColor(colors, cherry_grove,                     0xff91c8); // -
     setColor(colors, pale_garden,                      0x696d95); // -
+    setColor(colors, dappled_forest,                   0x4c8a33); // -
+    setColor(colors, ice_caves,                        0x5b8fa8); // -
+    setColor(colors, sulfur_caves,                     0x8c8a1c); // -
 }
 
 void initBiomeTypeColors(unsigned char colors[256][3])

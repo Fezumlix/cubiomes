@@ -34,9 +34,10 @@ enum MCVersion
     MC_1_20_6, MC_1_20 = MC_1_20_6,
     MC_1_21_1,
     MC_1_21_3,
-    MC_1_21_WD, // Winter Drop, version TBA
-    MC_1_21 = MC_1_21_WD,
-    MC_NEWEST = MC_1_21,
+    MC_1_21_4,  MC_1_21_WD = MC_1_21_4, // Winter Drop
+    MC_1_21 = MC_1_21_4,
+    MC_26_4,    MC_26 = MC_26_4,        // Deep Freeze
+    MC_NEWEST = MC_26_4,
 };
 
 enum Dimension
@@ -173,6 +174,10 @@ enum BiomeID
     cherry_grove                    = 185,
     // 1.21 Winter Drop
     pale_garden                     = 186,
+    // 26.4
+    dappled_forest                  = 187,
+    ice_caves                       = 188,
+    sulfur_caves                    = 189,
 };
 
 

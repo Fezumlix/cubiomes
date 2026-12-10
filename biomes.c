@@ -11,8 +11,11 @@ int biomeExists(int mc, int id)
         if (id >= small_end_islands && id <= end_barrens)
             return 1;
 
+        if (id == dappled_forest || id == ice_caves || id == sulfur_caves)
+            return mc >= MC_26_4;
+
         if (id == pale_garden)
-            return mc >= MC_1_21_WD;
+            return mc >= MC_1_21_4;
 
         if (id == cherry_grove)
             return mc >= MC_1_20;
@@ -279,6 +282,7 @@ int getCategory(int mc, int id)
     case tall_birch_forest:
     case tall_birch_hills:
     case dark_forest_hills:
+    case dappled_forest:
         return forest;
 
     case snowy_tundra:
