@@ -2,7 +2,9 @@
 #AR      = ar
 ARFLAGS = cr
 override LDFLAGS = -lm
-override CFLAGS += -Wall -Wextra -fwrapv
+# -ffp-contract=off: the single-precision noise of MC 26.3+ must not be fused
+# into FMA instructions to stay bit exact (relevant on ARM, e.g. Apple Silicon)
+override CFLAGS += -Wall -Wextra -fwrapv -ffp-contract=off
 
 ifeq ($(OS),Windows_NT)
 	override CFLAGS += -D_WIN32
@@ -21,7 +23,7 @@ debug: CFLAGS += -DDEBUG -O0 -ggdb3
 debug: libcubiomes
 release: CFLAGS += -O3
 release: libcubiomes
-native: CFLAGS += -O3 -march=native -ffast-math
+native: CFLAGS += -O3 -march=native -ffast-math # note: -ffast-math breaks bit exactness for 26.3+
 native: libcubiomes
 
 ifneq ($(OS),Windows_NT)

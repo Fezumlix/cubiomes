@@ -1564,10 +1564,21 @@ int isViableStructurePos(int structureType, Generator *g, int x, int z, uint32_t
         if (g->mc <= MC_1_19) goto L_not_viable;
         goto L_feature;
     case Abandoned_Camp:
-        // jigsaw structure projected to the surface; approximated by the
-        // surface biome at the chunk center
+        // jigsaw structure projected to the surface: the biome is checked at
+        // the center of the start piece (surface height approximated)
         if (g->mc < MC_26_3) goto L_not_viable;
-        goto L_feature;
+        {
+            StructureVariant sv;
+            getVariant(&sv, Abandoned_Camp, g->mc, g->seed, x, z, -1);
+            sampleX = (chunkX*32 + 2*sv.x + sv.sx - 1) / 2 >> 2;
+            sampleZ = (chunkZ*32 + 2*sv.z + sv.sz - 1) / 2 >> 2;
+            sampleY = 319 >> 2;
+            id = getBiomeAt(g, 4, sampleX, sampleY, sampleZ);
+        }
+        if (id < 0 || !isViableFeatureBiome(g->mc, structureType, id))
+            goto L_not_viable;
+        viable = id;
+        goto L_viable;
     case Ocean_Ruin:
     case Shipwreck:
     case Treasure:
@@ -2370,6 +2381,17 @@ int getVariant(StructureVariant *r, int structType, int mc, uint64_t seed,
         case 3: r->x = 0;       r->z = 1-r->sx; break;
         }
         return 1;
+
+    case Abandoned_Camp:
+        if (mc < MC_26_3)
+            return 0;
+        // the start piece is one of 10 equally weighted tents per biome, of
+        // which tent_3 and tent_8 have a 6x8 footprint and the others 8x8
+        r->rotation = nextInt(&rng, 4);
+        r->start = 1 + nextInt(&rng, 10);
+        sx = (r->start == 3 || r->start == 8) ? 6 : 8;
+        sy = 8; sz = 8;
+        goto L_rotate_village_bastion;
 
     default:
         return 0;
