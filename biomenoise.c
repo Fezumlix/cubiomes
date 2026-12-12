@@ -1523,6 +1523,251 @@ int get_resulting_node(const uint64_t np[6], const BiomeTree *bt, int idx,
     return leaf;
 }
 
+/* Flattened biome trees
+ * ---------------------
+ * get_resulting_node() reads every parameter range through a byte index into
+ * the parameter table and visits the children of a node at strided positions.
+ * A FlatTree holds the same tree, built once per table on first use, with the
+ * ranges of all children of a node stored contiguously per dimension, so the
+ * distances to all children are computed in one vectorizable pass. The search
+ * itself (visiting order, comparisons, tie-breaking) is unchanged, so both
+ * implementations return the same node.
+ */
+typedef struct
+{
+    uint32_t len;
+    uint8_t  *isleaf;   // [len] node is a leaf where the search reaches it
+    uint8_t  *nch;      // [len] number of children visited by the search
+    uint32_t *first;    // [len] offset of the children in the arrays below
+    uint16_t *child;    // [total] child node indices
+    int16_t  *lo[6];    // [total] child ranges per dimension
+    int16_t  *hi[6];
+    int16_t  *nlo[6];   // [len] ranges of every node (for leaf distances)
+    int16_t  *nhi[6];
+} FlatTree;
+
+enum { FLAT_MAX_CHILDREN = 32, FLAT_NP_LIMIT = 30000, FLAT_TREE_MAX = 16 };
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FLAT_LOAD(p)        __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define FLAT_STORE(p, v)    __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+#define FLAT_CLAIM(p)       __sync_bool_compare_and_swap((p), 0, 1)
+#elif defined(_MSC_VER)
+#include <intrin.h>
+#define FLAT_LOAD(p)        _InterlockedOr((volatile long*)(p), 0)
+#define FLAT_STORE(p, v)    _InterlockedExchange((volatile long*)(p), (v))
+#define FLAT_CLAIM(p)       (_InterlockedCompareExchange((volatile long*)(p), 1, 0) == 0)
+#endif
+
+// simulates the traversal of get_resulting_node() over the whole tree
+static int flat_visit(const BiomeTree *bt, int idx, int depth, int8_t *seen,
+    uint8_t *isleaf, uint8_t *nch, uint16_t (*ch)[FLAT_MAX_CHILDREN])
+{
+    if (idx < 0 || (uint32_t)idx >= bt->len)
+        return 0;
+    if (seen[idx] >= 0)
+        return seen[idx] == depth; // reached twice: only fine at the same depth
+    seen[idx] = (int8_t) depth;
+    if (bt->steps[depth] == 0)
+    {
+        isleaf[idx] = 1;
+        return 1;
+    }
+    uint32_t step;
+    do
+    {
+        step = bt->steps[depth];
+        depth++;
+    }
+    while (idx+step >= bt->len);
+
+    uint16_t inner = bt->nodes[idx] >> 48;
+    uint32_t i, n = 0;
+    for (i = 0; i < bt->order; i++)
+    {
+        if (n >= FLAT_MAX_CHILDREN)
+            return 0;
+        ch[idx][n++] = inner;
+        if (!flat_visit(bt, inner, depth, seen, isleaf, nch, ch))
+            return 0;
+        inner += step;
+        if (inner >= bt->len)
+            break;
+    }
+    nch[idx] = (uint8_t) n;
+    return 1;
+}
+
+static FlatTree *flat_build(const BiomeTree *bt)
+{
+    uint32_t len = bt->len, i, k, d;
+    int8_t *seen = (int8_t*) malloc(len);
+    uint16_t (*ch)[FLAT_MAX_CHILDREN] = (uint16_t(*)[FLAT_MAX_CHILDREN])
+        calloc(len, sizeof(*ch));
+    FlatTree *ft = (FlatTree*) calloc(1, sizeof(FlatTree));
+    if (!seen || !ch || !ft)
+        goto L_fail;
+    memset(seen, -1, len);
+    ft->len = len;
+    ft->isleaf = (uint8_t*) calloc(len, 1);
+    ft->nch = (uint8_t*) calloc(len, 1);
+    ft->first = (uint32_t*) calloc(len, sizeof(uint32_t));
+    if (!ft->isleaf || !ft->nch || !ft->first)
+        goto L_fail;
+    if (!flat_visit(bt, 0, 0, seen, ft->isleaf, ft->nch, ch))
+        goto L_fail;
+
+    uint32_t total = 0;
+    for (i = 0; i < len; i++)
+    {
+        ft->first[i] = total;
+        total += ft->nch[i];
+    }
+    ft->child = (uint16_t*) malloc((total+1) * sizeof(uint16_t));
+    if (!ft->child)
+        goto L_fail;
+    for (d = 0; d < 6; d++)
+    {
+        ft->lo[d] = (int16_t*) malloc((total+1) * sizeof(int16_t));
+        ft->hi[d] = (int16_t*) malloc((total+1) * sizeof(int16_t));
+        ft->nlo[d] = (int16_t*) malloc(len * sizeof(int16_t));
+        ft->nhi[d] = (int16_t*) malloc(len * sizeof(int16_t));
+        if (!ft->lo[d] || !ft->hi[d] || !ft->nlo[d] || !ft->nhi[d])
+            goto L_fail;
+    }
+    for (i = 0; i < len; i++)
+    {
+        for (d = 0; d < 6; d++)
+        {
+            uint32_t p = (bt->nodes[i] >> 8*d) & 0xFF;
+            int32_t lo = bt->param[2*p + 0], hi = bt->param[2*p + 1];
+            if (lo < -32768 || hi > 32767)
+                goto L_fail;
+            ft->nlo[d][i] = (int16_t) lo;
+            ft->nhi[d][i] = (int16_t) hi;
+        }
+    }
+    for (i = 0; i < len; i++)
+    {
+        for (k = 0; k < ft->nch[i]; k++)
+        {
+            uint32_t c = ch[i][k], o = ft->first[i] + k;
+            ft->child[o] = (uint16_t) c;
+            for (d = 0; d < 6; d++)
+            {
+                ft->lo[d][o] = ft->nlo[d][c];
+                ft->hi[d][o] = ft->nhi[d][c];
+            }
+        }
+    }
+    free(seen);
+    free(ch);
+    return ft;
+
+L_fail:
+    free(seen);
+    free(ch);
+    if (ft)
+    {
+        free(ft->isleaf); free(ft->nch); free(ft->first); free(ft->child);
+        for (d = 0; d < 6; d++)
+        {
+            free(ft->lo[d]); free(ft->hi[d]); free(ft->nlo[d]); free(ft->nhi[d]);
+        }
+        free(ft);
+    }
+    return NULL;
+}
+
+static inline uint64_t flat_node_dist(const int32_t v[6], const FlatTree *ft, int idx)
+{
+    uint64_t ds = 0;
+    int d;
+    for (d = 0; d < 6; d++)
+    {
+        int32_t a = v[d] - ft->nhi[d][idx];
+        int32_t b = ft->nlo[d][idx] - v[d];
+        int32_t m = a > b ? a : b;
+        m = m > 0 ? m : 0;
+        ds += (uint64_t)((uint32_t)m * (uint32_t)m);
+    }
+    return ds;
+}
+
+static int flat_search(const int32_t v[6], const FlatTree *ft, int idx,
+    int leaf, uint64_t ds)
+{
+    if (ft->isleaf[idx])
+        return idx;
+    uint32_t n = ft->nch[idx], f = ft->first[idx], k;
+    uint64_t dist[FLAT_MAX_CHILDREN];
+    uint32_t sq[FLAT_MAX_CHILDREN];
+    int d;
+
+    for (k = 0; k < n; k++)
+        dist[k] = 0;
+    for (d = 0; d < 6; d++)
+    {   // distance to the ranges of all children, one dimension at a time
+        const int16_t *lo = ft->lo[d] + f;
+        const int16_t *hi = ft->hi[d] + f;
+        int32_t x = v[d];
+        for (k = 0; k < n; k++)
+        {
+            int32_t a = x - hi[k];
+            int32_t b = lo[k] - x;
+            int32_t m = a > b ? a : b;
+            m = m > 0 ? m : 0;
+            sq[k] = (uint32_t)m * (uint32_t)m;
+        }
+        for (k = 0; k < n; k++)
+            dist[k] += sq[k];
+    }
+    // same visiting order and comparisons as get_resulting_node()
+    for (k = 0; k < n; k++)
+    {
+        if (dist[k] < ds)
+        {
+            int c = ft->child[f + k];
+            int leaf2 = flat_search(v, ft, c, leaf, ds);
+            uint64_t ds_leaf2 = (c == leaf2) ? dist[k] : flat_node_dist(v, ft, leaf2);
+            if (ds_leaf2 < ds)
+            {
+                ds = ds_leaf2;
+                leaf = leaf2;
+            }
+        }
+    }
+    return leaf;
+}
+
+#if defined(FLAT_CLAIM)
+// returns the flattened tree, or NULL while it is unavailable (being built
+// by another thread, or not representable): the caller then uses the original
+static const FlatTree *get_flat_tree(const BiomeTree *bt, int slot)
+{
+    static volatile long state[FLAT_TREE_MAX]; // 0: none, 1: building, 2: ready, 3: failed
+    static FlatTree *trees[FLAT_TREE_MAX];
+    if (slot < 0 || slot >= FLAT_TREE_MAX)
+        return NULL;
+    long s = FLAT_LOAD(&state[slot]);
+    if (s == 2)
+        return trees[slot];
+    if (s == 0 && FLAT_CLAIM(&state[slot]))
+    {
+        trees[slot] = flat_build(bt);
+        FLAT_STORE(&state[slot], trees[slot] ? 2 : 3);
+        return trees[slot];
+    }
+    return NULL;
+}
+#else
+static const FlatTree *get_flat_tree(const BiomeTree *bt, int slot)
+{
+    (void) bt; (void) slot;
+    return NULL;
+}
+#endif
+
 ATTR(hot, flatten)
 int climateToBiome(int mc, const uint64_t np[6], uint64_t *dat)
 {
@@ -1564,26 +1809,54 @@ int climateToBiome(int mc, const uint64_t np[6], uint64_t *dat)
     };
 
     const BiomeTree *bt;
-    int idx;
+    int idx, slot;
 
     if (mc >= MC_26_4)
-        bt = &btree264;
+        bt = &btree264, slot = 8;
     else if (mc >= MC_26_3)
-        bt = &btree263;
+        bt = &btree263, slot = 7;
     else if (mc >= MC_26_2)
-        bt = &btree262;
+        bt = &btree262, slot = 6;
     else if (mc >= MC_1_21_8)
-        bt = &btree215;
+        bt = &btree215, slot = 5;
     else if (mc >= MC_1_21_WD)
-        bt = &btree21wd;
+        bt = &btree21wd, slot = 4;
     else if (mc >= MC_1_20_6)
-        bt = &btree20;
+        bt = &btree20, slot = 3;
     else if (mc >= MC_1_19_4)
-        bt = &btree19;
+        bt = &btree19, slot = 2;
     else if (mc >= MC_1_19_2)
-        bt = &btree192;
+        bt = &btree192, slot = 1;
     else
-        bt = &btree18;
+        bt = &btree18, slot = 0;
+
+    const FlatTree *ft = get_flat_tree(bt, slot);
+    if (ft)
+    {
+        int32_t v[6];
+        int i;
+        for (i = 0; i < 6; i++)
+        {
+            int64_t x = (int64_t) np[i];
+            if (x < -FLAT_NP_LIMIT || x > FLAT_NP_LIMIT)
+                break;
+            v[i] = (int32_t) x;
+        }
+        if (i == 6)
+        {
+            if (dat)
+            {
+                int alt = (int) *dat;
+                idx = flat_search(v, ft, 0, alt, flat_node_dist(v, ft, alt));
+                *dat = (uint64_t) idx;
+            }
+            else
+            {
+                idx = flat_search(v, ft, 0, 0, -1);
+            }
+            return (bt->nodes[idx] >> 48) & 0xFF;
+        }
+    }
 
     if (dat)
     {

@@ -627,23 +627,119 @@ static float samplePerlinF(const PerlinNoise *noise, double d1, double d2, doubl
         lerpF(sy, lerpF(sx, d001, d101), lerpF(sx, d011, d111)));
 }
 
+/* Batched single-precision double-Perlin sample (MC 26.3+).
+ * Per layer, only the lattice lookups are done in scalar code; the float
+ * arithmetic of all layers then runs in one loop over plain arrays, which the
+ * compiler vectorizes. Every layer uses the exact same float operations as
+ * samplePerlinF(), and the layers are accumulated in the original order, so
+ * the result is bit-identical.
+ */
+enum { PERLIN_F_MAX_LAYERS = 64 };
+
+/* Dot product with the Perlin gradient of hash h (0..15), selected
+ * arithmetically so that it vectorizes. Each gradient has exactly two
+ * non-zero components (+-1), so this equals gradF() up to the sign of an
+ * exact zero, which cannot change any non-zero result.
+ */
+static inline float gradSel(int32_t h, float x, float y, float z)
+{
+    float u = h < 8 ? x : y;
+    float v = h < 4 ? y : (h == 12 || h == 14 ? x : z);
+    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+}
+
 float sampleDoublePerlinF(const DoublePerlinNoise *noise,
         double x, double y, double z)
 {
     const double f = 337.0 / 331.0;
-    float v = 0;
-    int i;
-    // the two noises are interleaved per octave and accumulated in float
-    for (i = 0; i < noise->octA.octcnt; i++)
-    {
-        const PerlinNoise *pa = noise->octA.octaves + i;
-        const PerlinNoise *pb = noise->octB.octaves + i;
-        float amp = (float)(noise->amplitude * pa->amplitude);
-        double la = pa->lacunarity;
-        double lb = pb->lacunarity * f;
-        v += amp * samplePerlinF(pa, x * la, y * la, z * la);
-        v += amp * samplePerlinF(pb, x * lb, y * lb, z * lb);
+    int n = 2 * noise->octA.octcnt;
+    if (n > PERLIN_F_MAX_LAYERS)
+    {   // not expected for any vanilla noise
+        float v = 0;
+        int i;
+        for (i = 0; i < noise->octA.octcnt; i++)
+        {
+            const PerlinNoise *pa = noise->octA.octaves + i;
+            const PerlinNoise *pb = noise->octB.octaves + i;
+            float amp = (float)(noise->amplitude * pa->amplitude);
+            double la = pa->lacunarity;
+            double lb = pb->lacunarity * f;
+            v += amp * samplePerlinF(pa, x * la, y * la, z * la);
+            v += amp * samplePerlinF(pb, x * lb, y * lb, z * lb);
+        }
+        return v;
     }
+
+    float fx[PERLIN_F_MAX_LAYERS], fy[PERLIN_F_MAX_LAYERS], fz[PERLIN_F_MAX_LAYERS];
+    int32_t hc[8][PERLIN_F_MAX_LAYERS]; // gradient hashes of the 8 corners
+    float amp[PERLIN_F_MAX_LAYERS], val[PERLIN_F_MAX_LAYERS];
+    int l;
+
+    for (l = 0; l < n; l++)
+    {   // layers alternate between the two noises: A0, B0, A1, B1, ...
+        const PerlinNoise *p = (l & 1) ? noise->octB.octaves + (l >> 1)
+                                       : noise->octA.octaves + (l >> 1);
+        double lac = (l & 1) ? p->lacunarity * f : p->lacunarity;
+        amp[l] = (float)(noise->amplitude * noise->octA.octaves[l >> 1].amplitude);
+        double d1 = x * lac + p->a;
+        double d3 = z * lac + p->c;
+        double i1 = floor(d1), i3 = floor(d3);
+        uint8_t h1 = (int) i1, h2, h3 = (int) i3;
+        fx[l] = (float)(d1 - i1);
+        fz[l] = (float)(d3 - i3);
+        if (y == 0.0)
+        {   // the y lattice position is constant per octave (2D climate noise)
+            h2 = p->h2;
+            fy[l] = (float) p->d2;
+        }
+        else
+        {
+            double d2 = y * lac + p->b;
+            double i2 = floor(d2);
+            h2 = (int) i2;
+            fy[l] = (float)(d2 - i2);
+        }
+        const uint8_t *idx = p->d;
+        uint8_t a  = idx[h1],   b  = idx[(uint8_t)(h1+1)];
+        uint8_t aa = idx[(uint8_t)(a+h2)], ab = idx[(uint8_t)(a+h2+1)];
+        uint8_t ba = idx[(uint8_t)(b+h2)], bb = idx[(uint8_t)(b+h2+1)];
+        hc[0][l] = idx[(uint8_t)(aa+h3)]   & 15;
+        hc[1][l] = idx[(uint8_t)(ba+h3)]   & 15;
+        hc[2][l] = idx[(uint8_t)(ab+h3)]   & 15;
+        hc[3][l] = idx[(uint8_t)(bb+h3)]   & 15;
+        hc[4][l] = idx[(uint8_t)(aa+h3+1)] & 15;
+        hc[5][l] = idx[(uint8_t)(ba+h3+1)] & 15;
+        hc[6][l] = idx[(uint8_t)(ab+h3+1)] & 15;
+        hc[7][l] = idx[(uint8_t)(bb+h3+1)] & 15;
+    }
+
+    for (l = 0; l < n; l++)
+    {   // identical operations to samplePerlinF(), corner order 000,100,010,110,001,...
+        float x0 = fx[l], y0 = fy[l], z0 = fz[l];
+        float x1 = x0 - 1.0f, y1 = y0 - 1.0f, z1 = z0 - 1.0f;
+        float d000 = gradSel(hc[0][l], x0, y0, z0);
+        float d100 = gradSel(hc[1][l], x1, y0, z0);
+        float d010 = gradSel(hc[2][l], x0, y1, z0);
+        float d110 = gradSel(hc[3][l], x1, y1, z0);
+        float d001 = gradSel(hc[4][l], x0, y0, z1);
+        float d101 = gradSel(hc[5][l], x1, y0, z1);
+        float d011 = gradSel(hc[6][l], x0, y1, z1);
+        float d111 = gradSel(hc[7][l], x1, y1, z1);
+        float sx = x0 * x0 * x0 * (x0 * (x0 * 6.0f - 15.0f) + 10.0f);
+        float sy = y0 * y0 * y0 * (y0 * (y0 * 6.0f - 15.0f) + 10.0f);
+        float sz = z0 * z0 * z0 * (z0 * (z0 * 6.0f - 15.0f) + 10.0f);
+        float l00 = d000 + sx * (d100 - d000);
+        float l10 = d010 + sx * (d110 - d010);
+        float l01 = d001 + sx * (d101 - d001);
+        float l11 = d011 + sx * (d111 - d011);
+        float m0 = l00 + sy * (l10 - l00);
+        float m1 = l01 + sy * (l11 - l01);
+        val[l] = amp[l] * (m0 + sz * (m1 - m0));
+    }
+
+    float v = 0;
+    for (l = 0; l < n; l++)
+        v += val[l]; // sequential, in the original layer order
     return v;
 }
 
