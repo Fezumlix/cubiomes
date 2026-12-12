@@ -5,6 +5,10 @@
 #include "tables/btree19.h"
 #include "tables/btree20.h"
 #include "tables/btree21wd.h"
+#include "tables/btree215.h"
+#include "tables/btree262.h"
+#include "tables/btree263.h"
+#include "tables/btree264.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -975,7 +979,7 @@ static float getOffsetValue(float weirdness, float continentalness)
         return off > 0 ? off : 0;
 }
 
-static Spline *createSpline_38219(SplineStack *ss, float f, int bl)
+static Spline *createSpline_38219(SplineStack *ss, float f, int bl, int f32)
 {
     Spline *sp = &ss->stack[ss->len++];
     sp->typ = SP_RIDGES;
@@ -1007,7 +1011,9 @@ static Spline *createSpline_38219(SplineStack *ss, float f, int bl)
         u = (k - i) * 0.5F;
         if (bl) {
             addSplineVal(sp, -1.0F, createFixSpline(ss, i > 0.2 ? i : 0.2), 0);
-            addSplineVal(sp,  0.0F, createFixSpline(ss, lerp(0.5F, i, k)), u);
+            // 26.3+ uses the single-precision interpolation (MC data driven splines)
+            float mid = f32 ? i + 0.5F * (k - i) : (float) lerp(0.5F, i, k);
+            addSplineVal(sp,  0.0F, createFixSpline(ss, mid), u);
         } else {
             addSplineVal(sp, -1.0F, createFixSpline(ss, i), u);
         }
@@ -1035,11 +1041,12 @@ static Spline *createFlatOffsetSpline(
 }
 
 static Spline *createLandSpline(
-    SplineStack *ss, float f, float g, float h, float i, float j, float k, int bl)
+    SplineStack *ss, float f, float g, float h, float i, float j, float k, int bl,
+    int f32)
 {
-    Spline *sp1 = createSpline_38219(ss, lerp(i, 0.6F, 1.5F), bl);
-    Spline *sp2 = createSpline_38219(ss, lerp(i, 0.6F, 1.0F), bl);
-    Spline *sp3 = createSpline_38219(ss, i, bl);
+    Spline *sp1 = createSpline_38219(ss, lerp(i, 0.6F, 1.5F), bl, f32);
+    Spline *sp2 = createSpline_38219(ss, lerp(i, 0.6F, 1.0F), bl, f32);
+    Spline *sp3 = createSpline_38219(ss, i, bl, f32);
     const float ih = 0.5F * i;
     Spline *sp4 = createFlatOffsetSpline(ss, f-0.15F, ih, ih, ih, i*0.6F, 0.5F);
     Spline *sp5 = createFlatOffsetSpline(ss, f, j*i, g*i, ih, i*0.6F, 0.5F);
@@ -1115,11 +1122,12 @@ void initBiomeNoise(BiomeNoise *bn, int mc)
     memset(ss, 0, sizeof(*ss));
     Spline *sp = &ss->stack[ss->len++];
     sp->typ = SP_CONTINENTALNESS;
+    int f32 = mc >= MC_26_3;
 
-    Spline *sp1 = createLandSpline(ss, -0.15F, 0.00F, 0.0F, 0.1F, 0.00F, -0.03F, 0);
-    Spline *sp2 = createLandSpline(ss, -0.10F, 0.03F, 0.1F, 0.1F, 0.01F, -0.03F, 0);
-    Spline *sp3 = createLandSpline(ss, -0.10F, 0.03F, 0.1F, 0.7F, 0.01F, -0.03F, 1);
-    Spline *sp4 = createLandSpline(ss, -0.05F, 0.03F, 0.1F, 1.0F, 0.01F,  0.01F, 1);
+    Spline *sp1 = createLandSpline(ss, -0.15F, 0.00F, 0.0F, 0.1F, 0.00F, -0.03F, 0, f32);
+    Spline *sp2 = createLandSpline(ss, -0.10F, 0.03F, 0.1F, 0.1F, 0.01F, -0.03F, 0, f32);
+    Spline *sp3 = createLandSpline(ss, -0.10F, 0.03F, 0.1F, 0.7F, 0.01F, -0.03F, 1, f32);
+    Spline *sp4 = createLandSpline(ss, -0.05F, 0.03F, 0.1F, 1.0F, 0.01F,  0.01F, 1, f32);
 
     addSplineVal(sp, -1.10F, createFixSpline(ss,  0.044F), 0.0F);
     addSplineVal(sp, -1.02F, createFixSpline(ss, -0.2222F), 0.0F);
@@ -1137,6 +1145,85 @@ void initBiomeNoise(BiomeNoise *bn, int mc)
 }
 
 
+/// Spline evaluation of MC 26.3+, which is carried out entirely in float.
+static float getSplineF(const Spline *sp, const float *vals)
+{
+    if (sp->len == 1)
+        return ((FixSpline*)sp)->val;
+
+    float f = vals[sp->typ];
+    int n = sp->len - 1;
+    if (f <= sp->loc[0])
+    {
+        float v = getSplineF(sp->val[0], vals);
+        return sp->der[0] == 0 ? v : v + sp->der[0] * (f - sp->loc[0]);
+    }
+    if (f >= sp->loc[n])
+    {
+        float v = getSplineF(sp->val[n], vals);
+        return sp->der[n] == 0 ? v : v + sp->der[n] * (f - sp->loc[n]);
+    }
+    int i = 1;
+    while (i < n && !(f < sp->loc[i]))
+        i++;
+    float g = sp->loc[i-1];
+    float h = sp->loc[i];
+    float a = getSplineF(sp->val[i-1], vals);
+    float b = getSplineF(sp->val[i], vals);
+    float dh = h - g;
+    float db = b - a;
+    float k = (f - g) / dh;
+    float p = sp->der[i-1] * dh - db;
+    float q = -sp->der[i] * dh + db;
+    float l1 = a + k * (b - a);
+    float l2 = p + k * (q - p);
+    return l1 + k * (1.0F - k) * l2;
+}
+
+/// Biome sampler for MC 26.3+ (single-precision density functions)
+static int sampleBiomeNoiseF(const BiomeNoise *bn, int64_t *np, int x, int y, int z,
+    uint64_t *dat, uint32_t sample_flags)
+{
+    float t = 0, h = 0, c = 0, e = 0, d = 0, w = 0;
+    double px = x, pz = z;
+    if (!(sample_flags & SAMPLE_NO_SHIFT))
+    {
+        px += sampleDoublePerlinF(&bn->climate[NP_SHIFT], x, 0, z) * 4.0f;
+        pz += sampleDoublePerlinF(&bn->climate[NP_SHIFT], z, x, 0) * 4.0f;
+    }
+
+    c = sampleDoublePerlinF(&bn->climate[NP_CONTINENTALNESS], px, 0, pz);
+    e = sampleDoublePerlinF(&bn->climate[NP_EROSION], px, 0, pz);
+    w = sampleDoublePerlinF(&bn->climate[NP_WEIRDNESS], px, 0, pz);
+
+    if (!(sample_flags & SAMPLE_NO_DEPTH))
+    {
+        float np_param[] = {
+            c, e, -3.0F * ( fabsf( fabsf(w) - 0.6666667F ) - 0.33333334F ), w,
+        };
+        float off = -0.50375F + getSplineF(bn->sp, np_param);
+        float grad = (float) (1.0 - (y * 4) / 128.0);
+        d = grad + off;
+    }
+
+    t = sampleDoublePerlinF(&bn->climate[NP_TEMPERATURE], px, 0, pz);
+    h = sampleDoublePerlinF(&bn->climate[NP_HUMIDITY], px, 0, pz);
+
+    int64_t l_np[6];
+    int64_t *p_np = np ? np : l_np;
+    p_np[0] = (int64_t)(10000.0F*t);
+    p_np[1] = (int64_t)(10000.0F*h);
+    p_np[2] = (int64_t)(10000.0F*c);
+    p_np[3] = (int64_t)(10000.0F*e);
+    p_np[4] = (int64_t)(10000.0F*d);
+    p_np[5] = (int64_t)(10000.0F*w);
+
+    int id = none;
+    if (!(sample_flags & SAMPLE_NO_BIOME))
+        id = climateToBiome(bn->mc, (const uint64_t*)p_np, dat);
+    return id;
+}
+
 /// Biome sampler for MC 1.18
 int sampleBiomeNoise(const BiomeNoise *bn, int64_t *np, int x, int y, int z,
     uint64_t *dat, uint32_t sample_flags)
@@ -1151,6 +1238,12 @@ int sampleBiomeNoise(const BiomeNoise *bn, int64_t *np, int x, int y, int z,
 
     float t = 0, h = 0, c = 0, e = 0, d = 0, w = 0;
     double px = x, pz = z;
+
+    if (bn->mc >= MC_26_3)
+    {   // 26.3 switched the noise engine to single precision
+        return sampleBiomeNoiseF(bn, np, x, y, z, dat, sample_flags);
+    }
+
     if (!(sample_flags & SAMPLE_NO_SHIFT))
     {
         px += sampleDoublePerlin(&bn->climate[NP_SHIFT], x, 0, z) * 4.0;
@@ -1453,11 +1546,35 @@ int climateToBiome(int mc, const uint64_t np[6], uint64_t *dat)
         btree21wd_steps, &btree21wd_param[0][0], btree21wd_nodes, btree21wd_order,
         sizeof(btree21wd_nodes) / sizeof(uint64_t)
     };
+    static const BiomeTree btree215 = {
+        btree215_steps, &btree215_param[0][0], btree215_nodes, btree215_order,
+        sizeof(btree215_nodes) / sizeof(uint64_t)
+    };
+    static const BiomeTree btree262 = {
+        btree262_steps, &btree262_param[0][0], btree262_nodes, btree262_order,
+        sizeof(btree262_nodes) / sizeof(uint64_t)
+    };
+    static const BiomeTree btree263 = {
+        btree263_steps, &btree263_param[0][0], btree263_nodes, btree263_order,
+        sizeof(btree263_nodes) / sizeof(uint64_t)
+    };
+    static const BiomeTree btree264 = {
+        btree264_steps, &btree264_param[0][0], btree264_nodes, btree264_order,
+        sizeof(btree264_nodes) / sizeof(uint64_t)
+    };
 
     const BiomeTree *bt;
     int idx;
 
-    if (mc >= MC_1_21_WD)
+    if (mc >= MC_26_4)
+        bt = &btree264;
+    else if (mc >= MC_26_3)
+        bt = &btree263;
+    else if (mc >= MC_26_2)
+        bt = &btree262;
+    else if (mc >= MC_1_21_8)
+        bt = &btree215;
+    else if (mc >= MC_1_21_WD)
         bt = &btree21wd;
     else if (mc >= MC_1_20_6)
         bt = &btree20;
